@@ -91,7 +91,7 @@
     S.masterFiles = { std: std?.file || '', uom: uom?.file || '' };
   }
   async function loadMonth(m) {
-    S.month = m; $('month').value = m;
+    S.month = m; setMonthUI(m);
     try { localStorage.setItem('rmpv:lastMonth', m); } catch {}
     setSync('Loading…');
     try {
@@ -131,7 +131,7 @@
     if (S.sample) return;
     clearTimeout(S.saveTimer);
     setSync('Saving…', 'warn');
-    S.saveTimer = setTimeout(saveMonth, 500);
+    S.saveTimer = setTimeout(() => { S.saveTimer = null; saveMonth(); }, 500);
   }
   async function saveMonth() {
     const m = S.month;
@@ -433,16 +433,22 @@
         <div class="up">${v > 0 ? `<span style="height:${hgt}%"></span>` : ''}</div><div class="dn">${v < 0 ? `<span style="height:${hgt}%"></span>` : ''}</div><small>${esc(monthShort(x.month))}</small></div>`;
     }).join('');
     $('histTbl').innerHTML = `<thead><tr><th>Month</th><th class="num">Planned at std</th><th class="num">PPV</th><th class="num">PPV %</th><th class="num">Over-buy</th><th class="num">Materials</th><th>Last saved</th><th></th></tr></thead><tbody>` +
-      h.slice().reverse().map(x => `<tr><td><b>${esc(monthName(x.month))}</b></td><td class="num">${baht(x.summary.plannedStd)}</td><td class="num ${cls(x.summary.ppv)}"><b>${sBaht(x.summary.ppv)}</b></td><td class="num ${cls(x.summary.ppv)}">${pct(x.summary.ppvPct)}</td><td class="num">${baht(x.summary.overbuyValue)}</td><td class="num">${esc(x.summary.materials)}</td><td class="mute">${esc(x.savedAt ? new Date(x.savedAt).toLocaleString() : '')}</td><td><button class="sm" data-open="${esc(x.month)}">Open</button></td></tr>`).join('') + '</tbody>';
+      h.slice().reverse().map(x => `<tr><td><b>${esc(monthName(x.month))}</b></td><td class="num">${baht(x.summary.plannedStd)}</td><td class="num ${cls(x.summary.ppv)}"><b>${sBaht(x.summary.ppv)}</b></td><td class="num ${cls(x.summary.ppv)}">${pct(x.summary.ppvPct)}</td><td class="num">${baht(x.summary.overbuyValue)}</td><td class="num">${esc(x.summary.materials)}</td><td class="mute">${esc(x.savedAt ? new Date(x.savedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '')}</td><td><button class="sm" data-open="${esc(x.month)}">Open</button></td></tr>`).join('') + '</tbody>';
   }
 
   // ---------- events ----------
-  $('month').addEventListener('change', async e => {
-    const m = e.target.value; if (!/^\d{4}-\d{2}$/.test(m)) return;
+  function setMonthUI(m) { $('month').value = m; $('mLabel').textContent = monthName(m); }
+  const shiftMonth = (m, n) => { const [y, mo] = m.split('-').map(Number); const d = new Date(y, mo - 1 + n, 1); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
+  async function goMonth(m) {
+    if (!/^\d{4}-\d{2}$/.test(m) || !S.store) { setMonthUI(S.month || todayMonth()); return; }
     if (S.sample) { S.sample = false; $('sampleBar').hidden = true; await loadMaster(); }
-    clearTimeout(S.saveTimer);
+    if (S.saveTimer) { clearTimeout(S.saveTimer); S.saveTimer = null; await saveMonth(); }
     loadMonth(m);
-  });
+  }
+  $('month').addEventListener('change', e => goMonth(e.target.value));
+  $('month').addEventListener('click', e => { try { e.target.showPicker && e.target.showPicker(); } catch {} });
+  $('mPrev').addEventListener('click', () => goMonth(shiftMonth(S.month || todayMonth(), -1)));
+  $('mNext').addEventListener('click', () => goMonth(shiftMonth(S.month || todayMonth(), 1)));
   $('fx').addEventListener('input', e => { S.fx = e.target.value === '' ? '' : Number(e.target.value); recompute(); scheduleSave(); });
   $('thr').addEventListener('input', e => { S.threshold = e.target.value === '' ? 5 : Number(e.target.value); recompute(); scheduleSave(); });
   $('q').addEventListener('input', renderDetail);
@@ -488,8 +494,8 @@
   function startSample() {
     const prep = k => prepare(k, SAMPLE[k]).rows;
     S.sample = true; $('sampleBar').hidden = false;
-    clearTimeout(S.saveTimer);
-    S.month = SAMPLE.month; $('month').value = SAMPLE.month;
+    clearTimeout(S.saveTimer); S.saveTimer = null;
+    S.month = SAMPLE.month; setMonthUI(SAMPLE.month);
     S.plan = prep('plan'); S.pos = prep('pos'); S.stock = prep('stock'); S.std = prep('std'); S.uom = prep('uom');
     S.files = { plan: 'sample', pos: 'sample', stock: 'sample' }; S.masterFiles = { std: 'sample', uom: 'sample' };
     S.fx = SAMPLE.fx; S.threshold = SAMPLE.threshold; S.carryIn = []; S.prevExists = false; S.status = {};
@@ -523,7 +529,7 @@
     await loadMonth(m);
   }
 
-  $('month').value = todayMonth();
+  setMonthUI(todayMonth());
   setSync(window.RMPV_STORE.configured() ? 'Connecting…' : 'Starting…');
   window.RMPV_STORE.start(connected);
 }
