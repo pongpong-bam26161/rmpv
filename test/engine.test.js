@@ -83,3 +83,20 @@ console.log(res.alerts.map(a => a.level + ' ' + a.type + ' ' + a.material).join(
   assert.strictEqual(E.headerMonth('Nov-26'), '2026-11');
   console.log('Tire tests passed. Sample weighted std/kg', T.weighted.std.toFixed(2), 'act', T.weighted.act.toFixed(2));
 }
+
+// ---------- USD conversion on VTR import ----------
+{
+  const sheets = {
+    'Price Input': [['Material', 'Oct-26', 'Nov-26'], ['  ★  KEY'], ['STR-20', 78.5, 81], ['  ◎  MINOR'], ['RD (TMQ)', 89.1, 2.8], ['NS (TBBS)', 154.76, 4.84]],
+    'Composition': [['Material', 'STR (%)', 'RADIAL (%)', 'BIAS (%)'], ['STR-20', 0.26, 0.167, 0.403], ['RD (TMQ)', 0.002, 0.002, 0.005]],
+  };
+  const v = E.parseVTR(sheets);
+  const plain = E.vtrStd(v, '2026-11');
+  assert.ok(plain.suspicious.every(x => x.usdLike));
+  const c = E.vtrStd(v, '2026-11', { rate: 33.5, add: 2, materials: ['RD (TMQ)'] });
+  const rd = c.rows.find(x => x.material === 'RD (TMQ)'), ns = c.rows.find(x => x.material === 'NS (TBBS)');
+  near(rd.price, 2.8 * 33.5 + 2, 'RD converted'); near(ns.price, 4.84, 'NS not ticked, unchanged');
+  assert.strictEqual(c.converted.length, 1); assert.ok(/USD 2.8 x 33.5 \+ 2/.test(rd.note));
+  near(c.rows.find(x => x.material === 'STR-20').price, 81, 'STR-20 unchanged');
+  console.log('USD conversion tests passed');
+}

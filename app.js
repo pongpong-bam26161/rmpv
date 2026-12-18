@@ -252,11 +252,33 @@
     const sel = $('vtrMonth');
     sel.innerHTML = vtr.months.map(m => `<option value="${esc(m.month)}">${esc(m.label)} (${m.filled} prices)</option>`).join('');
     sel.value = vtr.defaultMonth || (vtr.months[0] || {}).month || '';
+    const rateDefault = Number(S.fx) > 0 ? Number(S.fx) : 33.5;
+    const conv = () => ({ rate: Number($('vtrRate') ? $('vtrRate').value : rateDefault), add: Number($('vtrAdd') ? $('vtrAdd').value : 2),
+      materials: [...document.querySelectorAll('#vtrWarn input[data-conv]:checked')].map(x => x.dataset.conv) });
     const showWarn = () => {
       const { rows, suspicious } = E.vtrStd(vtr, sel.value);
       $('vtrInfo').textContent = `${rows.length} standard prices · ${vtr.comp.length} composition materials · volume mix ${vtr.mix ? TYPES.map(t => t + ' ' + F1.format(toPct(vtr.mix)[t]) + '%').join(', ') : 'not found (kept as is)'}.`;
-      $('vtrWarn').innerHTML = suspicious.length ? `<p style="font-weight:600;margin:10px 0 6px" class="unf">${suspicious.length} price${suspicious.length > 1 ? 's look' : ' looks'} unusual compared with the material's other months:</p><ul style="margin:0;padding-left:20px">` +
-        suspicious.map(x => `<li>${esc(x.material)}: <b>${esc(price(x.value))}</b> (usually about ${esc(price(x.typical))})</li>`).join('') + '</ul><p class="mute" style="margin-top:6px;font-size:14px">They are imported as they are. Fix them in the workbook and import again if they are wrong.</p>' : '<p class="mute" style="margin-top:10px">No unusual prices found.</p>';
+      const usd = suspicious.filter(x => x.usdLike), other = suspicious.filter(x => !x.usdLike);
+      const rate = $('vtrRate') ? $('vtrRate').value : rateDefault, add = $('vtrAdd') ? $('vtrAdd').value : 2;
+      $('vtrWarn').innerHTML = (usd.length ? `<p style="font-weight:600;margin:12px 0 6px" class="unf">${usd.length} price${usd.length > 1 ? 's look' : ' looks'} like USD, far below the material's other months:</p>
+        <div style="display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end;margin-bottom:8px">
+          <label class="f" for="vtrRate">USD → THB rate<input id="vtrRate" type="number" step="0.01" min="0" inputmode="decimal" value="${esc(rate)}" style="width:7em"></label>
+          <label class="f" for="vtrAdd">+ THB per kg<input id="vtrAdd" type="number" step="0.01" inputmode="decimal" value="${esc(add)}" style="width:6em"></label>
+          <span class="mute" style="font-size:14px;padding-bottom:10px">Same formula as the workbook: USD × rate + 2</span>
+        </div>
+        <ul style="list-style:none;margin:0;padding:0;display:grid;gap:4px">` +
+        usd.map((x, i) => `<li><label style="display:flex;gap:10px;align-items:center;min-height:40px;cursor:pointer"><input type="checkbox" data-conv="${esc(x.material)}" id="vtrC${i}" checked style="width:22px;height:22px;min-height:0">
+          <span>${esc(x.material)}: <b>${esc(price(x.value))}</b> → <b data-prev="${i}"></b> <span class="mute">(other months about ${esc(price(x.typical))})</span></span></label></li>`).join('') + '</ul>' : '') +
+        (other.length ? `<p style="font-weight:600;margin:12px 0 6px" class="unf">${other.length} price${other.length > 1 ? 's look' : ' looks'} unusually high (imported as they are):</p><ul style="margin:0;padding-left:20px">` +
+          other.map(x => `<li>${esc(x.material)}: <b>${esc(price(x.value))}</b> (usually about ${esc(price(x.typical))})</li>`).join('') + '</ul>' : '') +
+        (!suspicious.length ? '<p class="mute" style="margin-top:10px">No unusual prices found.</p>' : '');
+      const prev = () => {
+        const c = conv();
+        usd.forEach((x, i) => { const el = document.querySelector(`[data-prev="${i}"]`); const on = $('vtrC' + i).checked;
+          el.textContent = on && c.rate > 0 ? '฿' + F2.format(x.value * c.rate + (c.add || 0)) : 'kept as is'; });
+      };
+      $('vtrWarn').querySelectorAll('input').forEach(el => el.addEventListener('input', prev));
+      prev();
     };
     sel.onchange = showWarn; showWarn();
     const d = $('vtrDlg');
@@ -265,19 +287,20 @@
       d.close();
       await exitSampleIfNeeded();
       const month = sel.value, label = (vtr.months.find(m => m.month === month) || {}).label || month;
-      const { rows, suspicious } = E.vtrStd(vtr, month);
+      const { rows, suspicious, converted } = E.vtrStd(vtr, month, conv());
+      const convertedSet = new Set(converted.map(x => x.material));
       const keyOf = x => `${String(x.material).toUpperCase()}|${x.eff}`;
       const map = new Map(S.std.map(x => [keyOf(x), x]));
       rows.forEach(x => map.set(keyOf(x), x));
-      S.std = [...map.values()]; S.stdWarn = suspicious;
+      S.std = [...map.values()]; S.stdWarn = suspicious.filter(x => !convertedSet.has(x.material));
       S.masterFiles.std = `${fileName} › ${label}`;
-      S.status.std = { text: `${rows.length} prices from the ${label} column, effective ${rows[0] ? rows[0].eff : ''}` };
+      S.status.std = { text: `${rows.length} prices from the ${label} column, effective ${rows[0] ? rows[0].eff : ''}` + (converted.length ? ` · ${converted.length} converted from USD (× ${conv().rate} + ${conv().add || 0}): ${converted.map(x => x.material + ' ' + F2.format(x.price)).join(', ')}` : '') };
       S.comp = vtr.comp; S.masterFiles.comp = `${fileName} › Composition`;
       S.status.comp = { text: `${vtr.comp.length} materials from ${fileName}` };
       if (vtr.mix) { S.mixDefault = toPct(vtr.mix); S.mix = { ...S.mixDefault }; }
       await saveMaster('std'); await saveMaster('comp');
       recompute(); scheduleSave();
-      toast(`Imported ${label} standard cost, composition and volume mix`);
+      toast(`Imported ${label} standard cost, composition and volume mix` + (converted.length ? ` · ${converted.length} USD prices converted` : ''));
     };
     if (d.showModal) d.showModal(); else $('vtrYes').onclick();
     return true;

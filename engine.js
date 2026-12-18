@@ -566,19 +566,33 @@
     return { months, prices, order, names, keyMaterials: [...keySet], defaultMonth, comp, mix };
   }
   // Standard cost rows for one month column, plus prices that look out of line with the material's other months.
-  function vtrStd(vtr, month) {
-    const rows = [], suspicious = [];
+  // conv (optional): { rate, add, materials: [names] } converts those prices from USD: USD x rate + add.
+  function vtrStd(vtr, month, conv) {
+    const rows = [], suspicious = [], converted = [];
+    const convSet = new Set(((conv && conv.materials) || []).map(key));
+    const rate = conv ? num(conv.rate) : NaN, add = conv && isFinite(num(conv.add)) ? num(conv.add) : 0;
     for (const m of vtr.order) {
       const v = vtr.prices[m][month];
       if (v === undefined) continue;
-      rows.push({ material: vtr.names[m] || m, price: v, per: 1, uom: 'kg', currency: 'THB', eff: month + '-01' });
+      const name = vtr.names[m] || m;
       const others = Object.entries(vtr.prices[m]).filter(([k]) => k !== month).map(([, x]) => x).sort((a, b) => a - b);
+      let usdLike = false;
       if (others.length) {
         const med = others[Math.floor(others.length / 2)];
-        if (med > 0 && (v < med * 0.2 || v > med * 5)) suspicious.push({ material: vtr.names[m] || m, value: v, typical: med });
+        if (med > 0 && (v < med * 0.2 || v > med * 5)) {
+          usdLike = v < med * 0.2;
+          suspicious.push({ material: name, value: v, typical: med, usdLike });
+        }
       }
+      let price = v, note = '';
+      if (convSet.has(m) && rate > 0) {
+        price = Math.round((v * rate + add) * 10000) / 10000;
+        note = `USD ${v} x ${rate} + ${add}`;
+        converted.push({ material: name, usd: v, price });
+      }
+      rows.push({ material: name, price, per: 1, uom: 'kg', currency: 'THB', eff: month + '-01', ...(note ? { note } : {}) });
     }
-    return { rows, suspicious };
+    return { rows, suspicious, converted };
   }
 
   function fmtQ(n) { return Number(n).toLocaleString('en-US', { maximumFractionDigits: 3 }); }
