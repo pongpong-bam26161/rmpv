@@ -83,7 +83,7 @@ label.f{display:grid;gap:4px;font-size:14px;font-weight:600}
 .hbars{display:grid;gap:10px}
 .hb{display:grid;grid-template-columns:minmax(0,9.5em) minmax(0,1fr) 6.8em;align-items:center;gap:10px;font-size:14px}
 .hb .n{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.hb .n small{display:block;color:var(--mute);font-size:13px}
+.hb .n small{display:block;color:var(--mute);font-size:13px;white-space:normal}
 .hb .t{position:relative;height:22px;background:var(--track);border-radius:4px}
 .hb .t::after{content:"";position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--mute);opacity:.5}
 .hb .t span{position:absolute;top:0;bottom:0;border-radius:4px}
@@ -122,6 +122,21 @@ tfoot td{font-weight:700;border-top:2px solid var(--ink);border-bottom:0}
 .drop.on{border-color:var(--g);background:var(--lime);color:var(--g)}
 .settings{display:flex;flex-wrap:wrap;gap:16px;align-items:end}
 .settings input{width:10em}
+.mix{border:0;padding:0;margin:0;display:flex;flex-wrap:wrap;gap:8px 12px;align-items:end}
+.mix legend{font-size:14px;font-weight:600;padding:0;margin-bottom:4px}
+.mix input{width:6.5em}
+.tcards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,210px),1fr));gap:12px}
+.tcard{background:var(--bg);border-radius:14px;padding:16px 18px;border:1px solid var(--line)}
+.tcard .l{font-weight:700;font-family:"Inter Tight",Inter,sans-serif;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+.tcard .l span{font-weight:500;font-family:Inter,sans-serif;font-size:13px;color:var(--mute)}
+.tcard .v{font:700 clamp(26px,3vw,34px)/1.1 "Inter Tight",Inter,sans-serif;margin-top:8px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.tcard .v small{font-size:15px;font-weight:600;margin-left:3px;color:var(--mute)}
+.tcard .d{font-size:14px;margin-top:6px}
+.tcard.w{background:var(--g);color:#fff;border-color:var(--g)}
+.tcard.w .l span,.tcard.w .v small{color:var(--lime)}
+.tcard.w .unf{color:#ff9a8a}.tcard.w .fav{color:#b9ec8f}
+.hb .t.one::after{display:none}.hb .t.one span{background:var(--g)}
+@media(prefers-color-scheme:dark){.hb .t.one span{background:#7fb8a8}}
 
 .notice{background:var(--lime);color:var(--g);padding:12px max(5vw,16px);display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;font-size:15px}
 .notice b{font-weight:700}
@@ -145,7 +160,7 @@ tfoot td{font-weight:700;border-top:2px solid var(--ink);border-bottom:0}
 
 dialog{border:0;border-radius:14px;padding:22px;max-width:min(520px,92vw);background:var(--bg);color:var(--ink)}
 dialog::backdrop{background:rgba(0,20,16,.55)}
-.toast{position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:10px;font-size:15px;z-index:9;max-width:92vw;display:none}
+.toast{overflow-wrap:anywhere;position:fixed;left:50%;bottom:max(20px,env(safe-area-inset-bottom,0px));transform:translateX(-50%);background:var(--ink);color:var(--bg);padding:12px 18px;border-radius:10px;font-size:15px;z-index:9;max-width:92vw;display:none}
 .toast.show{display:block}
 footer{font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
 [hidden]{display:none!important}
@@ -237,6 +252,18 @@ footer{font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
         </div>
       </section>
 
+      <section class="band" id="tireSec" hidden style="background:var(--panel)"><div class="wrap">
+        <h2 id="tireTitle" style="margin-bottom:8px"></h2>
+        <p class="mute" id="tireNote" style="margin-bottom:18px;max-width:70ch"></p>
+        <div class="tcards" id="tireCards"></div>
+        <div class="grid2" style="margin-top:30px">
+          <div><h3 style="margin-bottom:12px">What moves the cost per kg</h3><div class="legend" style="margin:0 0 12px"><span>Weighted share × (PO price − standard), ฿ per kg of tire</span></div><div class="hbars" id="tireBars"></div></div>
+          <div><h3 style="margin-bottom:12px">Biggest materials in 1 kg of tire</h3><div class="legend" style="margin:0 0 12px"><span>Weighted by volume mix</span></div><div class="hbars" id="tireShare"></div></div>
+        </div>
+        <details style="margin-top:24px"><summary style="cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center">All composition materials</summary>
+          <div class="scroll tbl" style="margin-top:10px;background:var(--bg)"><table id="tireTbl"></table></div></details>
+      </div></section>
+
       <section class="band"><div class="wrap grid2">
         <div>
           <h2>Materials driving the variance</h2>
@@ -305,6 +332,12 @@ footer{font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
       <div class="settings" style="margin-top:22px">
         <label class="f" for="fx">USD → THB rate for this month<input id="fx" type="number" step="0.0001" min="0" inputmode="decimal" placeholder="e.g. 34.00"></label>
         <label class="f" for="thr">Price alert threshold (±%)<input id="thr" type="number" step="0.5" min="0" inputmode="decimal" value="5"></label>
+        <fieldset class="mix"><legend>Volume mix (%)</legend>
+          <label class="f" for="mixSTR">STR<input id="mixSTR" type="number" step="0.1" min="0" inputmode="decimal"></label>
+          <label class="f" for="mixRADIAL">RADIAL<input id="mixRADIAL" type="number" step="0.1" min="0" inputmode="decimal"></label>
+          <label class="f" for="mixBIAS">BIAS<input id="mixBIAS" type="number" step="0.1" min="0" inputmode="decimal"></label>
+          <span id="mixTotal" class="mute" style="font-size:14px;padding-bottom:10px"></span>
+        </fieldset>
         <span class="mute" id="carryInfo" style="font-size:14px;padding-bottom:10px"></span>
       </div>
     </div></section>
@@ -327,6 +360,12 @@ footer{font-size:13px;color:var(--mute);border-top:1px solid var(--line)}
 <footer class="band"><div class="wrap" id="foot">PPV = (actual price − standard price) × qty. Positive is unfavorable.</div></footer>
 
 <dialog id="dlg"><h3 id="dlgT"></h3><p id="dlgB" style="margin:10px 0 18px"></p><div style="display:flex;gap:8px;justify-content:flex-end"><button id="dlgNo">Cancel</button><button class="pri" id="dlgYes">OK</button></div></dialog>
+<dialog id="vtrDlg"><h3>Import VTR cost workbook</h3>
+  <p style="margin:10px 0">Standard cost comes from one month column of <b>Price Input</b>, plus <b>Composition</b> and the <b>Volume mix</b> from Cost Monitor.</p>
+  <label class="f" for="vtrMonth">Use prices from<select id="vtrMonth"></select></label>
+  <p class="mute" id="vtrInfo" style="margin-top:10px;font-size:14px"></p>
+  <div id="vtrWarn" style="font-size:15px"></div>
+  <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:18px"><button id="vtrNo">Cancel</button><button class="pri" id="vtrYes">Import</button></div></dialog>
 <div class="toast" id="toast" role="status"></div>
 
 <script src="config.js"></script>

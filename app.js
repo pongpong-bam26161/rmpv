@@ -33,15 +33,22 @@
     pos: { title: 'B. Confirmed POs', scope: 'This month', desc: 'PO lines with price, currency and incoming date. Cancelled or draft lines are skipped.' },
     stock: { title: 'D. Opening stock', scope: 'This month', desc: 'On-hand qty at the start of the month. Used before POs, at standard price.' },
     std: { title: 'C. Standard cost', scope: 'All months', desc: 'Upload only when it changes. New rows are added; the latest effective date on or before the month end is used.' },
+    comp: { title: 'E. Tire composition', scope: 'All months', desc: 'Share of each material in 1 kg of tire for STR, RADIAL and BIAS. Uploading the VTR cost workbook imports standard cost, composition and volume mix in one go.' },
     uom: { title: 'F. UoM conversion', scope: 'All months', desc: '1 From UoM = Factor × To UoM. Leave material blank to apply to all.' },
   };
   const MONTH_KINDS = ['plan', 'pos', 'stock'];
-  const DATE_FIELDS = { plan: ['useFrom', 'useTo'], pos: ['incoming'], std: ['eff'], stock: ['date'], uom: [] };
+  const DATE_FIELDS = { plan: ['useFrom', 'useTo'], pos: ['incoming'], std: ['eff'], stock: ['date'], uom: [], comp: [] };
+  const TYPES = ['STR', 'RADIAL', 'BIAS'];
+  const DEFAULT_MIX = { STR: 40, RADIAL: 37, BIAS: 23 };
+  const toPct = mix => { if (!mix) return null; const t = TYPES.reduce((a, k) => a + (Number(mix[k]) || 0), 0); return Object.fromEntries(TYPES.map(k => [k, +((Number(mix[k]) || 0) * (t <= 1.5 ? 100 : 1)).toFixed(4)])); };
+  const perKg = n => ok(n) ? '฿' + F2.format(n) : '–';
+  const sPerKg = n => ok(n) ? (n > 0.005 ? '+฿' : n < -0.005 ? '−฿' : '฿') + F2.format(Math.abs(n)) : '–';
 
   // ---------- state ----------
   const S = {
     store: null, user: null, month: '', fx: '', threshold: 5,
-    plan: [], pos: [], stock: [], files: {}, std: [], uom: [], masterFiles: {},
+    plan: [], pos: [], stock: [], files: {}, std: [], uom: [], comp: [], masterFiles: {},
+    mix: { STR: 40, RADIAL: 37, BIAS: 23 }, mixDefault: null, stdWarn: [],
     carryIn: [], prevExists: false, result: null, sample: false, history: [], alertFilter: 'all',
     status: {}, saveTimer: null,
   };
@@ -86,9 +93,11 @@
 
   // ---------- data loading ----------
   async function loadMaster() {
-    const [std, uom] = await Promise.all([S.store.getMaster('std'), S.store.getMaster('uom')]);
-    S.std = std?.rows || []; S.uom = uom?.rows || [];
-    S.masterFiles = { std: std?.file || '', uom: uom?.file || '' };
+    const [std, uom, comp] = await Promise.all([S.store.getMaster('std'), S.store.getMaster('uom'), S.store.getMaster('comp')]);
+    S.std = std?.rows || []; S.uom = uom?.rows || []; S.comp = comp?.rows || [];
+    S.stdWarn = std?.warn || [];
+    S.mixDefault = comp?.mix || null;
+    S.masterFiles = { std: std?.file || '', uom: uom?.file || '', comp: comp?.file || '' };
   }
   async function loadMonth(m) {
     S.month = m; setMonthUI(m);
@@ -100,6 +109,7 @@
       S.files = doc?.files || {};
       S.fx = doc?.fx ?? prev?.fx ?? '';
       S.threshold = doc?.threshold ?? prev?.threshold ?? 5;
+      S.mix = { ...(doc?.mix || prev?.mix || S.mixDefault || DEFAULT_MIX) };
       S.carryIn = prev?.carryOut || [];
       S.prevExists = !!prev;
       S.status = {};
@@ -121,7 +131,7 @@
   function recompute() {
     S.result = S.plan.length ? E.compute({
       month: S.month, fx: S.fx, threshold: S.threshold, plan: S.plan, pos: S.pos, stock: S.stock,
-      std: S.std, uom: S.uom, carryIn: S.carryIn,
+      std: S.std, uom: S.uom, carryIn: S.carryIn, comp: S.comp, mix: S.mix,
     }) : null;
     render();
   }
@@ -138,11 +148,12 @@
     const hasData = S.plan.length || S.pos.length || S.stock.length;
     const r = S.result;
     const doc = {
-      month: m, fx: S.fx === '' ? null : Number(S.fx), threshold: Number(S.threshold),
+      month: m, fx: S.fx === '' ? null : Number(S.fx), threshold: Number(S.threshold), mix: S.mix,
       plan: S.plan, pos: S.pos, stock: S.stock, files: S.files,
       summary: r ? {
         plannedStd: r.totals.plannedStd, ppv: r.totals.ppv, ppvPct: r.totals.ppvPct, projected: r.totals.projected,
-        overbuyValue: r.totals.overbuyValue, materials: r.totals.materials, errors: r.alerts.filter(a => a.level === 'error').length,
+        overbuyValue: r.totals.overbuyValue, materials: r.totals.materials,
+        costPerKg: r.tire ? { std: r.tire.weighted.std, act: r.tire.weighted.act } : null, errors: r.alerts.filter(a => a.level === 'error').length,
       } : null,
       carryOut: r ? r.carryOut : [],
       savedAt: new Date().toISOString(),
@@ -163,7 +174,8 @@
   async function saveMaster(kind) {
     if (S.sample) return;
     setSync('Saving…', 'warn');
-    try { await S.store.setMaster(kind, { rows: S[kind], file: S.masterFiles[kind] || '', savedAt: new Date().toISOString() }); setSync(savedLabel()); }
+    const extra = kind === 'comp' ? { mix: S.mixDefault || null } : kind === 'std' ? { warn: S.stdWarn || [] } : {};
+    try { await S.store.setMaster(kind, { rows: S[kind], file: S.masterFiles[kind] || '', ...extra, savedAt: new Date().toISOString() }); setSync(savedLabel()); }
     catch (e) { setSync('Not saved', 'err'); toast('Save failed: ' + e.message, 6000); }
     scheduleSave(); // month summary depends on master data
   }
@@ -175,7 +187,7 @@
     const wb = isCsv
       ? XLSX.read(await file.text(), { type: 'string', raw: true })
       : XLSX.read(await file.arrayBuffer(), { type: 'array' });
-    return wb.SheetNames.map(name => ({ name, rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: true }) }));
+    return wb.SheetNames.map(name => ({ name, rows: XLSX.utils.sheet_to_json(wb.Sheets[name], { defval: '', raw: true }), aoa: XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, defval: '', raw: true }) }));
   }
   function prepare(kind, raw) {
     const r = E.mapRows(kind, raw);
@@ -187,6 +199,7 @@
   }
   function kindFromSheet(name, raw) {
     const n = name.toLowerCase().replace(/[^a-z]/g, '');
+    if (/compos|recipe/.test(n)) return 'comp';
     if (/plan|mrp/.test(n)) return 'plan';
     if (/^pos?$|^po|purchase/.test(n)) return 'pos';
     if (/std|standard/.test(n)) return 'std';
@@ -211,6 +224,7 @@
     try {
       await exitSampleIfNeeded();
       const sheets = await readFile(file);
+      if (vtrCheck(sheets, file.name)) return;
       let sheet = sheets.find(s => kindFromSheet(s.name, s.rows) === kind) || sheets.find(s => s.rows.length) || sheets[0];
       apply(kind, sheet ? sheet.rows : [], file.name);
     } catch (e) { toast('Could not read ' + file.name + ': ' + e.message, 6000); }
@@ -219,15 +233,56 @@
     try {
       await exitSampleIfNeeded();
       const sheets = await readFile(file);
+      if (vtrCheck(sheets, file.name)) return;
       const done = [];
       for (const s of sheets) {
         if (!s.rows.length) continue;
         const k = kindFromSheet(s.name, s.rows);
         if (k && apply(k, s.rows, file.name + ' › ' + s.name, true)) done.push(KINDS[k].title.slice(3));
       }
-      toast(done.length ? 'Loaded: ' + done.join(', ') : 'No sheet matched the template. Use sheet names Plan, POs, StdCost, Stock, UoM.', 5000);
+      toast(done.length ? 'Loaded: ' + done.join(', ') : 'No sheet matched the template. Use sheet names Plan, POs, StdCost, Stock, Composition, UoM.', 5000);
     } catch (e) { toast('Could not read ' + file.name + ': ' + e.message, 6000); }
   }
+  // VTR cost workbook: Price Input (one month column = standard cost) + Composition + Cost Monitor volume mix
+  function vtrCheck(sheets, fileName) {
+    const aoa = Object.fromEntries(sheets.map(x => [x.name, x.aoa]));
+    if (!E.isVTRWorkbook(aoa)) return false;
+    let vtr;
+    try { vtr = E.parseVTR(aoa); } catch (e) { toast('VTR workbook: ' + e.message, 6000); return true; }
+    const sel = $('vtrMonth');
+    sel.innerHTML = vtr.months.map(m => `<option value="${esc(m.month)}">${esc(m.label)} (${m.filled} prices)</option>`).join('');
+    sel.value = vtr.defaultMonth || (vtr.months[0] || {}).month || '';
+    const showWarn = () => {
+      const { rows, suspicious } = E.vtrStd(vtr, sel.value);
+      $('vtrInfo').textContent = `${rows.length} standard prices · ${vtr.comp.length} composition materials · volume mix ${vtr.mix ? TYPES.map(t => t + ' ' + F1.format(toPct(vtr.mix)[t]) + '%').join(', ') : 'not found (kept as is)'}.`;
+      $('vtrWarn').innerHTML = suspicious.length ? `<p style="font-weight:600;margin:10px 0 6px" class="unf">${suspicious.length} price${suspicious.length > 1 ? 's look' : ' looks'} unusual compared with the material's other months:</p><ul style="margin:0;padding-left:20px">` +
+        suspicious.map(x => `<li>${esc(x.material)}: <b>${esc(price(x.value))}</b> (usually about ${esc(price(x.typical))})</li>`).join('') + '</ul><p class="mute" style="margin-top:6px;font-size:14px">They are imported as they are. Fix them in the workbook and import again if they are wrong.</p>' : '<p class="mute" style="margin-top:10px">No unusual prices found.</p>';
+    };
+    sel.onchange = showWarn; showWarn();
+    const d = $('vtrDlg');
+    $('vtrNo').onclick = () => d.close();
+    $('vtrYes').onclick = async () => {
+      d.close();
+      await exitSampleIfNeeded();
+      const month = sel.value, label = (vtr.months.find(m => m.month === month) || {}).label || month;
+      const { rows, suspicious } = E.vtrStd(vtr, month);
+      const keyOf = x => `${String(x.material).toUpperCase()}|${x.eff}`;
+      const map = new Map(S.std.map(x => [keyOf(x), x]));
+      rows.forEach(x => map.set(keyOf(x), x));
+      S.std = [...map.values()]; S.stdWarn = suspicious;
+      S.masterFiles.std = `${fileName} › ${label}`;
+      S.status.std = { text: `${rows.length} prices from the ${label} column, effective ${rows[0] ? rows[0].eff : ''}` };
+      S.comp = vtr.comp; S.masterFiles.comp = `${fileName} › Composition`;
+      S.status.comp = { text: `${vtr.comp.length} materials from ${fileName}` };
+      if (vtr.mix) { S.mixDefault = toPct(vtr.mix); S.mix = { ...S.mixDefault }; }
+      await saveMaster('std'); await saveMaster('comp');
+      recompute(); scheduleSave();
+      toast(`Imported ${label} standard cost, composition and volume mix`);
+    };
+    if (d.showModal) d.showModal(); else $('vtrYes').onclick();
+    return true;
+  }
+
   function apply(kind, raw, fileName, quiet) {
     const r = prepare(kind, raw);
     if (r.missing.length) {
@@ -237,13 +292,18 @@
       render(); return false;
     }
     if (!r.rows.length) { S.status[kind] = { bad: true, text: 'Not loaded. The sheet has no data rows.' }; render(); return false; }
-    if (kind === 'std' || kind === 'uom') {
+    if (kind === 'comp') {
+      S.comp = r.rows; S.masterFiles.comp = fileName;
+      S.status.comp = { text: `${r.rows.length} materials from ${fileName}` };
+      saveMaster('comp');
+    } else if (kind === 'std' || kind === 'uom') {
       const keyOf = kind === 'std' ? x => `${String(x.material).toUpperCase()}|${x.eff}` : x => `${String(x.material).toUpperCase()}|${String(x.from).toLowerCase()}|${String(x.to).toLowerCase()}`;
       const map = new Map(S[kind].map(x => [keyOf(x), x]));
       let added = 0, replaced = 0;
       for (const x of r.rows) { const k = keyOf(x); map.has(k) ? replaced++ : added++; map.set(k, x); }
       S[kind] = [...map.values()];
       S.masterFiles[kind] = fileName;
+      if (kind === 'std') S.stdWarn = [];
       S.status[kind] = { text: `${added} added, ${replaced} updated from ${fileName}` };
       saveMaster(kind);
     } else {
@@ -274,9 +334,10 @@
         ['Fill each sheet, keep the column names, and upload the workbook on the Inputs page. The example rows are made up: replace them.'],
         ['Dates: YYYY-MM-DD or DD/MM/YYYY. Currency: THB or USD. Status: Confirmed (Cancelled / Draft lines are skipped).'],
         ['PO window: a PO counts for a plan line when its incoming date is between (use from date − 2 months) and (use to date − 1 day).'],
+        ['Composition: share of each material in 1 kg of tire per type (0.26 or 26%). Volume mix is set on the Inputs page. You can also upload the VTR cost workbook directly.'],
         ['Std price is per "Price per" units (1 or 1000) of the std UoM. UoM factor: 1 From UoM = Factor × To UoM.'],
       ]],
-      ['Plan', SAMPLE.plan], ['POs', SAMPLE.pos], ['StdCost', SAMPLE.std], ['Stock', SAMPLE.stock], ['UoM', SAMPLE.uom],
+      ['Plan', SAMPLE.plan], ['POs', SAMPLE.pos], ['StdCost', SAMPLE.std], ['Stock', SAMPLE.stock], ['Composition', SAMPLE.comp], ['UoM', SAMPLE.uom],
     ], 'rmpv-template.xlsx');
   }
   function exportResult() {
@@ -293,6 +354,13 @@
       ['Detail', detail],
       ['Suppliers', r.suppliers.map(s => ({ Supplier: s.supplier, 'Qty used': s.qty, 'PPV (THB)': s.ppv }))],
       ['Over-buy', r.overbuy.map(o => ({ 'Material code': o.material, Description: o.desc, 'PO no': o.poNo, 'PO line': o.poLine, Supplier: o.supplier, 'Incoming date': o.incoming, Qty: o.qty, UoM: o.uom, 'Price (THB)': o.price, 'Value (THB)': o.value }))],
+      ...(r.tire ? [['Tire cost per kg', [
+        ['Tire type', 'Volume mix', 'Std THB/kg', 'Actual THB/kg', 'Diff THB/kg', 'Diff %'],
+        ...[...r.tire.types, r.tire.weighted].map(t => [t.type, t.mix, t.std, t.act, t.diff, t.pct]),
+        [],
+        ['Material', 'Weighted share', 'STR share', 'RADIAL share', 'BIAS share', 'Std THB/kg', 'Actual THB/kg', 'Actual from', 'Impact THB per kg tire (weighted)'],
+        ...r.tire.materials.map(x => [x.material, x.share, x.w.STR, x.w.RADIAL, x.w.BIAS, x.std, x.act, x.hasPO ? 'PO this month' : 'Standard', x.impact]),
+      ]]] : []),
       ['Alerts', r.alerts.map(a => ({ Level: a.level, Type: a.type, Material: a.material, Detail: a.text }))],
       ['Not counted', r.excluded.map(x => ({ 'PO no': x.poNo, 'PO line': x.poLine, 'Material code': x.material, Supplier: x.supplier, 'Incoming date': x.incoming, Qty: x.qtyRaw, UoM: x.uom, Price: x.priceRaw, Currency: x.currency, Reason: x.reason }))],
     ], `rmpv-${S.month}.xlsx`);
@@ -344,6 +412,7 @@
     const tagName = { error: 'Error', warn: 'Check', info: 'Info' };
     $('alerts').innerHTML = al.length ? al.map(a => `<li><span class="tag ${a.level}">${tagName[a.level]}</span><div><span class="m">${esc(a.material)} · ${esc(a.type)}</span><br><span class="mute">${esc(a.text)}</span></div></li>`).join('') : '<li><span class="tag info">OK</span><div>Nothing here.</div></li>';
 
+    renderTire();
     renderDetail();
 
     // over-buy
@@ -358,12 +427,34 @@
       (r.excluded.map(x => `<tr><td>${esc(x.poNo)}${x.poLine ? ' / ' + esc(x.poLine) : ''}</td><td>${esc(x.material)}</td><td>${esc(x.supplier)}</td><td>${esc(x.incoming || '')}</td><td class="num">${qty(x.qtyRaw)}</td><td>${esc(x.uom)}</td><td>${esc(x.reason)}</td></tr>`).join('') || '<tr><td colspan="7" class="mute">Every PO line was counted.</td></tr>') + '</tbody>';
   }
 
+  function renderTire() {
+    const t = S.result && S.result.tire;
+    $('tireSec').hidden = !t;
+    if (!t) return;
+    const w = t.weighted;
+    $('tireTitle').textContent = Math.abs(w.diff) < 0.005
+      ? `Material cost is ${perKg(w.act)} per kg of tire, on standard`
+      : `Material cost is ${perKg(w.act)} per kg of tire, ${sPerKg(w.diff)} vs standard`;
+    $('tireNote').textContent = `Actual uses this month's average confirmed PO price where there is one (${F1.format(t.coveredShare * 100)}% of tire weight); every other material stays at standard. Weighted by volume mix ${TYPES.map(k => k + ' ' + F1.format(t.mix[k] * 100) + '%').join(' · ')}.`;
+    $('tireCards').innerHTML = [...t.types, w].map(x => `<div class="tcard ${x === w ? 'w' : ''}">
+      <div class="l">${esc(x === w ? 'Weighted average' : x.type)} <span>${esc(x === w ? '100% of volume' : F1.format(x.mix * 100) + '% of volume')}</span></div>
+      <div class="v">${esc(perKg(x.act))}<small>/kg</small></div>
+      <div class="d">Standard ${esc(perKg(x.std))} · <b class="${cls(x.diff * 1e3)}">${esc(sPerKg(x.diff))} (${esc(pct(x.pct))})</b></div></div>`).join('');
+    const movers = t.materials.filter(x => ok(x.impact) && Math.abs(x.impact) >= 0.0005).sort((a, b) => Math.abs(b.impact) - Math.abs(a.impact)).slice(0, 10);
+    $('tireBars').innerHTML = movers.length ? bars(movers.map(x => ({ name: x.material, sub: `${F2.format(x.share * 100)}% of weight · ${pct(x.std ? x.diff / x.std : 0)} price`, v: x.impact, label: sPerKg(x.impact) }))) : '<p class="mute">No confirmed PO price differs from standard yet.</p>';
+    const top = t.materials.slice(0, 10), maxS = top.length ? top[0].share : 1;
+    $('tireShare').innerHTML = top.map(x => `<div class="hb"><div class="n">${esc(x.material)}<small>${esc(perKg(x.std))} std</small></div><div class="t one"><span style="left:0;width:${(x.share / maxS * 100).toFixed(2)}%"></span></div><div class="num"><b>${F2.format(x.share * 100)}%</b></div></div>`).join('');
+    $('tireTbl').innerHTML = `<thead><tr><th>Material</th><th class="num">Weighted share</th>${TYPES.map(k => `<th class="num">${k}</th>`).join('')}<th class="num">Std ฿/kg</th><th class="num">Actual ฿/kg</th><th>Actual from</th><th class="num">Impact ฿/kg tire</th></tr></thead><tbody>` +
+      t.materials.map(x => `<tr><td><b>${esc(x.material)}</b></td><td class="num">${F2.format(x.share * 100)}%</td>${TYPES.map(k => `<td class="num">${x.w[k] ? F2.format(x.w[k] * 100) + '%' : ''}</td>`).join('')}<td class="num">${price(x.std)}</td><td class="num">${price(x.act)}</td><td>${x.hasPO ? 'PO this month' : 'Standard'}</td><td class="num ${cls(x.impact * 1e3)}">${ok(x.impact) && Math.abs(x.impact) >= 0.00005 ? sPerKg(x.impact) : ''}</td></tr>`).join('') +
+      `</tbody><tfoot><tr><td>Total</td><td class="num">${F2.format(w.weight * 100)}%</td>${t.types.map(x => `<td class="num">${F2.format(x.weight * 100)}%</td>`).join('')}<td class="num">${price(w.std)}</td><td class="num">${price(w.act)}</td><td></td><td class="num ${cls(w.diff * 1e3)}">${sPerKg(w.diff)}</td></tr></tfoot>`;
+  }
+
   function bars(items) {
     const max = Math.max(...items.map(i => Math.abs(i.v))) || 1;
     return items.map(i => {
       const w = (Math.abs(i.v) / max * 50).toFixed(2);
       const pos = i.v > 0 ? `left:50%;width:${w}%` : `right:50%;width:${w}%`;
-      return `<div class="hb" title="${esc(i.name)}: ${esc(sBaht(i.v))}"><div class="n">${esc(i.name)}<small>${esc(i.sub || '')}</small></div><div class="t"><span class="${i.v > 0 ? 'unf' : 'fav'}" style="${pos}"></span></div><div class="num ${cls(i.v)}"><b>${esc(sCompact(i.v))}</b>${i.note ? `<br><small class="mute">${esc(i.note)}</small>` : ''}</div></div>`;
+      return `<div class="hb" title="${esc(i.name)}: ${esc(i.label || sBaht(i.v))}"><div class="n">${esc(i.name)}<small>${esc(i.sub || '')}</small></div><div class="t"><span class="${i.v > 0 ? 'unf' : 'fav'}" style="${pos}"></span></div><div class="num ${cls(i.label ? i.v * 1e3 : i.v)}"><b>${esc(i.label || sCompact(i.v))}</b>${i.note ? `<br><small class="mute">${esc(i.note)}</small>` : ''}</div></div>`;
     }).join('');
   }
 
@@ -393,7 +484,10 @@
     $('carryInfo').textContent = S.carryIn.length
       ? `Carry-in: ${S.carryIn.length} over-buy lot(s) from ${monthName(E.prevMonth(S.month))}, used first at their PO price.`
       : S.prevExists ? `No over-buy carried from ${monthName(E.prevMonth(S.month))}.` : 'First month: opening stock is valued at standard (PPV 0).';
-    const order = ['plan', 'pos', 'stock', 'std', 'uom'];
+    TYPES.forEach(k => { const el = $('mix' + k); if (document.activeElement !== el) el.value = S.mix && S.mix[k] !== undefined ? S.mix[k] : ''; });
+    const mt = TYPES.reduce((a, k) => a + (Number(S.mix && S.mix[k]) || 0), 0);
+    $('mixTotal').textContent = `Total ${F1.format(mt)}%`; $('mixTotal').className = Math.abs(mt - 100) > 0.5 ? 'unf' : 'mute';
+    const order = ['plan', 'pos', 'stock', 'std', 'comp', 'uom'];
     const html = order.map(k => {
       const K = KINDS[k];
       const rows = S[k];
@@ -408,6 +502,7 @@
         <div class="hd"><h3>${esc(K.title)}</h3><span class="tag">${esc(K.scope)}</span></div>
         <p class="mute" style="font-size:14px">${esc(K.desc)}</p>
         <p class="st ${st && st.bad ? 'bad' : ''}">${esc(stText)}</p>
+        ${k === 'std' && S.stdWarn && S.stdWarn.length ? `<p class="st bad">${S.stdWarn.length} price${S.stdWarn.length > 1 ? 's look' : ' looks'} unusual: ${S.stdWarn.map(x => `${esc(x.material)} ${esc(price(x.value))} (usually ${esc(price(x.typical))})`).join(', ')}</p>` : ''}
         <div class="drop" data-drop="${k}">Drop a CSV or Excel file here</div>
         <div class="acts">
           <label class="btn" for="f-${k}" style="cursor:pointer;background:var(--g);color:#fff;border-color:var(--g)">Upload file</label>
@@ -432,8 +527,8 @@
       return `<div class="tc ${x.month === S.month ? 'cur' : ''}" data-open="${esc(x.month)}" role="button" tabindex="0" title="${esc(monthName(x.month))}: ${esc(sBaht(v))} (${esc(pct(x.summary.ppvPct))})">
         <div class="up">${v > 0 ? `<span style="height:${hgt}%"></span>` : ''}</div><div class="dn">${v < 0 ? `<span style="height:${hgt}%"></span>` : ''}</div><small>${esc(monthShort(x.month))}</small></div>`;
     }).join('');
-    $('histTbl').innerHTML = `<thead><tr><th>Month</th><th class="num">Planned at std</th><th class="num">PPV</th><th class="num">PPV %</th><th class="num">Over-buy</th><th class="num">Materials</th><th>Last saved</th><th></th></tr></thead><tbody>` +
-      h.slice().reverse().map(x => `<tr><td><b>${esc(monthName(x.month))}</b></td><td class="num">${baht(x.summary.plannedStd)}</td><td class="num ${cls(x.summary.ppv)}"><b>${sBaht(x.summary.ppv)}</b></td><td class="num ${cls(x.summary.ppv)}">${pct(x.summary.ppvPct)}</td><td class="num">${baht(x.summary.overbuyValue)}</td><td class="num">${esc(x.summary.materials)}</td><td class="mute">${esc(x.savedAt ? new Date(x.savedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '')}</td><td><button class="sm" data-open="${esc(x.month)}">Open</button></td></tr>`).join('') + '</tbody>';
+    $('histTbl').innerHTML = `<thead><tr><th>Month</th><th class="num">Planned at std</th><th class="num">PPV</th><th class="num">PPV %</th><th class="num">Over-buy</th><th class="num">Cost/kg tire</th><th class="num">Materials</th><th>Last saved</th><th></th></tr></thead><tbody>` +
+      h.slice().reverse().map(x => `<tr><td><b>${esc(monthName(x.month))}</b></td><td class="num">${baht(x.summary.plannedStd)}</td><td class="num ${cls(x.summary.ppv)}"><b>${sBaht(x.summary.ppv)}</b></td><td class="num ${cls(x.summary.ppv)}">${pct(x.summary.ppvPct)}</td><td class="num">${baht(x.summary.overbuyValue)}</td><td class="num">${x.summary.costPerKg ? `${perKg(x.summary.costPerKg.act)}<br><small class="${cls((x.summary.costPerKg.act - x.summary.costPerKg.std) * 1e3)}">${sPerKg(x.summary.costPerKg.act - x.summary.costPerKg.std)}</small>` : ''}</td><td class="num">${esc(x.summary.materials)}</td><td class="mute">${esc(x.savedAt ? new Date(x.savedAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }) : '')}</td><td><button class="sm" data-open="${esc(x.month)}">Open</button></td></tr>`).join('') + '</tbody>';
   }
 
   // ---------- events ----------
@@ -450,6 +545,7 @@
   $('mPrev').addEventListener('click', () => goMonth(shiftMonth(S.month || todayMonth(), -1)));
   $('mNext').addEventListener('click', () => goMonth(shiftMonth(S.month || todayMonth(), 1)));
   $('fx').addEventListener('input', e => { S.fx = e.target.value === '' ? '' : Number(e.target.value); recompute(); scheduleSave(); });
+  TYPES.forEach(k => $('mix' + k).addEventListener('input', e => { S.mix = { ...S.mix, [k]: e.target.value === '' ? 0 : Number(e.target.value) }; recompute(); scheduleSave(); }));
   $('thr').addEventListener('input', e => { S.threshold = e.target.value === '' ? 5 : Number(e.target.value); recompute(); scheduleSave(); });
   $('q').addEventListener('input', renderDetail);
   $('sort').addEventListener('change', renderDetail);
@@ -496,8 +592,8 @@
     S.sample = true; $('sampleBar').hidden = false;
     clearTimeout(S.saveTimer); S.saveTimer = null;
     S.month = SAMPLE.month; setMonthUI(SAMPLE.month);
-    S.plan = prep('plan'); S.pos = prep('pos'); S.stock = prep('stock'); S.std = prep('std'); S.uom = prep('uom');
-    S.files = { plan: 'sample', pos: 'sample', stock: 'sample' }; S.masterFiles = { std: 'sample', uom: 'sample' };
+    S.plan = prep('plan'); S.pos = prep('pos'); S.stock = prep('stock'); S.std = prep('std'); S.uom = prep('uom'); S.comp = prep('comp'); S.mix = { ...SAMPLE.mix }; S.stdWarn = [];
+    S.files = { plan: 'sample', pos: 'sample', stock: 'sample' }; S.masterFiles = { std: 'sample', uom: 'sample', comp: 'sample' };
     S.fx = SAMPLE.fx; S.threshold = SAMPLE.threshold; S.carryIn = []; S.prevExists = false; S.status = {};
     location.hash = 'dashboard';
     recompute();

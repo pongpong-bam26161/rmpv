@@ -39,3 +39,47 @@ assert.strictEqual(E.addMonths('2026-12-31', -2), '2026-10-31');
 assert.strictEqual(E.addMonths('2026-04-30', -2), '2026-02-28');
 console.log('All tests passed. Total PPV', res.totals.ppv.toFixed(2), 'pct', (res.totals.ppvPct*100).toFixed(2));
 console.log(res.alerts.map(a => a.level + ' ' + a.type + ' ' + a.material).join('\n'));
+
+// ---------- tire cost per kg (2-step: composition x price, then volume mix) ----------
+{
+  const t = res.tire; // computed above with no comp -> null
+  assert.strictEqual(t, null);
+  const comp = m('comp');
+  const r = E.compute({ month: SAMPLE.month, fx: SAMPLE.fx, plan: m('plan'), pos: m('pos'), stock: m('stock'), std: m('std'), uom: m('uom'), carryIn: [], comp, mix: SAMPLE.mix });
+  const T = r.tire, rowBy = Object.fromEntries(r.rows.map(x => [x.material, x]));
+  // STR std per kg = sum(comp_STR x std)  (RM-2001 std is per ton -> flagged, still counted per its unit)
+  const stdOf = { 'RM-1001': 42, 'RM-1002': 46, 'RM-4001': 380, 'RM-6001': 160 };
+  const actOf = k => Number.isFinite(rowBy[k].avgPO) ? rowBy[k].avgPO : stdOf[k];
+  const rowsC = SAMPLE.comp;
+  const sum = (col, f) => rowsC.reduce((a, x) => a + x[col] * f(x['Material code']), 0);
+  near(T.types[0].std, sum('STR %', k => stdOf[k]), 'tire STR std');
+  near(T.types[1].act, sum('RADIAL %', actOf), 'tire RADIAL act');
+  near(T.weighted.std, 0.40 * T.types[0].std + 0.37 * T.types[1].std + 0.23 * T.types[2].std, 'tire weighted');
+  // a std cost per ton is flagged when used in the composition
+  const r4 = E.compute({ month: SAMPLE.month, plan: [], pos: [], stock: [], std: m('std'), uom: [], comp: [{ material: 'RM-2001', str: 1, radial: 1, bias: 1 }], mix: SAMPLE.mix });
+  assert.ok(r4.alerts.some(a => a.type === 'Std cost not per kg' && a.material === 'RM-2001'));
+  // percent input (26) and fraction input (0.26) give the same result
+  const pctComp = comp.map(x => ({ ...x, str: x.str * 100, radial: x.radial * 100, bias: x.bias * 100 }));
+  const r2 = E.compute({ month: SAMPLE.month, fx: 34, plan: [], pos: [], stock: [], std: m('std'), uom: [], comp: pctComp, mix: { STR: 0.4, RADIAL: 0.37, BIAS: 0.23 } });
+  near(r2.tire.weighted.std, T.weighted.std, 'pct vs fraction');
+  // mix not adding to 100 -> warning
+  const r3 = E.compute({ month: SAMPLE.month, plan: [], pos: [], stock: [], std: m('std'), uom: [], comp, mix: { STR: 50, RADIAL: 37, BIAS: 23 } });
+  assert.ok(r3.alerts.some(a => a.type === 'Volume mix'));
+  // VTR workbook parsing on a small synthetic layout
+  const sheets = {
+    'Cost Monitor': [['', 'VOLUME MIX'], ['STR', 0.4], ['RADIAL', 0.37], ['BIAS', 0.23]],
+    'Price Input': [['note'], ['Material', 'Oct-26', 'Nov-26', 'Dec-26'], ['  ★  KEY MATERIALS'], ['STR-20', 78.5, 81, ''], ['BR01', 75.7, 72, ''], ['  ◎  MINOR'], ['RD (TMQ)', 89.1, 2.8, 77.864]],
+    'Composition': [['TIRE COMPOSITION'], ['Material', 'STR (%)', 'RADIAL (%)', 'BIAS (%)'], ['  ★  KEY'], ['STR-20', 0.26, 0.167, 0.403], ['BR01', 0.083, 0.049, 0.058], ['RD (TMQ)', 0.002, 0.002, 0.005], ['Grand Total', 1, 1, 1]],
+  };
+  assert.ok(E.isVTRWorkbook(sheets));
+  const v = E.parseVTR(sheets);
+  assert.strictEqual(v.defaultMonth, '2026-11'); // last month with every key material filled
+  assert.deepStrictEqual(v.keyMaterials, ['STR-20', 'BR01']);
+  assert.strictEqual(v.comp.length, 3); // Grand Total skipped
+  assert.deepStrictEqual(v.mix, { STR: 0.4, RADIAL: 0.37, BIAS: 0.23 });
+  const vs = E.vtrStd(v, '2026-11');
+  assert.strictEqual(vs.rows.length, 3); assert.strictEqual(vs.rows[0].eff, '2026-11-01');
+  assert.deepStrictEqual(vs.suspicious.map(x => x.material), ['RD (TMQ)']);
+  assert.strictEqual(E.headerMonth('Nov-26'), '2026-11');
+  console.log('Tire tests passed. Sample weighted std/kg', T.weighted.std.toFixed(2), 'act', T.weighted.act.toFixed(2));
+}

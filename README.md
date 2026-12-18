@@ -16,9 +16,24 @@ A web app that calculates this month's raw material purchase price variance (PPV
 
 USD prices are converted with the one USD→THB rate you enter for the month. PO quantities and prices are converted to the standard cost's UoM using the UoM conversion table.
 
+## Material cost per kg of tire (STR, RADIAL, BIAS)
+
+Two steps, same as the VTR cost monitor:
+1. **Per tire type:** cost per kg = Σ (material's share of 1 kg of that tire × material price).
+2. **Weighted:** Σ (tire type cost per kg × volume mix %).
+
+Standard uses the standard cost; actual uses this month's average confirmed PO price where there is one, otherwise standard. The dashboard shows both per tire type and weighted, plus which materials move the cost per kg (weighted share × price difference).
+
+**VTR cost workbook import:** upload the workbook that has the `Price Input`, `Composition` and `Cost Monitor` sheets (on the Standard cost card, the Composition card or *Upload whole workbook*). Pick the month column to use as standard (it suggests the latest month where every key material has a price); the import takes:
+- that column of `Price Input` → standard cost (THB/kg, effective the 1st of that month)
+- `Composition` → share of each material per tire type
+- the volume mix (STR / RADIAL / BIAS) from `Cost Monitor`
+
+Prices far from the material's other months (below 20% or above 5× the usual) are listed before importing and on the Standard cost card. The volume mix can be changed per month on the Inputs page.
+
 ## Input files
 
-Upload CSV or Excel files on the **Inputs** page, one per card, or one workbook with sheets named `Plan`, `POs`, `StdCost`, `Stock`, `UoM`. **Download template** gives that workbook with example rows. Columns are matched by name (common alternatives such as "Delivery date" or "Vendor" also work); extra columns are ignored.
+Upload CSV or Excel files on the **Inputs** page, one per card, or one workbook with sheets named `Plan`, `POs`, `StdCost`, `Stock`, `Composition`, `UoM`. **Download template** gives that workbook with example rows. Columns are matched by name (common alternatives such as "Delivery date" or "Vendor" also work); extra columns are ignored.
 
 | Input | Columns (* = required) | Kept for |
 |---|---|---|
@@ -26,6 +41,7 @@ Upload CSV or Excel files on the **Inputs** page, one per card, or one workbook 
 | B. Confirmed POs | PO no*, PO line, Material code*, Supplier, PO qty*, UoM*, Unit price*, Currency (THB/USD), Incoming date*, Status | the month |
 | C. Standard cost | Material code*, Std price*, Price per (1 or 1000), UoM*, Currency, Effective from date* | all months (new rows are added) |
 | D. Opening stock | Material code*, Stock qty*, UoM*, Stock date | the month |
+| E. Tire composition | Material code*, STR %*, RADIAL %*, BIAS %* (0.26 or 26) | all months (replaced on upload) |
 | F. UoM conversion | Material code (blank = all), From UoM*, To UoM*, Factor* (1 From = Factor × To) | all months |
 
 Dates can be `YYYY-MM-DD` or `DD/MM/YYYY`. PO lines whose status contains Cancelled, Draft, Rejected or Pending are skipped. A blank status counts as confirmed.

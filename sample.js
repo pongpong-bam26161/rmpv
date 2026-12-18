@@ -7,6 +7,7 @@
     std: ['Material code', 'Std price', 'Price per', 'UoM', 'Currency', 'Effective from date'],
     stock: ['Material code', 'Stock qty', 'UoM', 'Stock date'],
     uom: ['Material code (blank = all)', 'From UoM', 'To UoM', 'Factor'],
+    comp: ['Material code', 'STR %', 'RADIAL %', 'BIAS %'],
   };
   const T = (kind, arr) => arr.map(a => Object.fromEntries(HEADERS[kind].map((h, i) => [h, a[i] ?? ''])));
 
@@ -59,6 +60,14 @@
       ['', 'kg', 'ton', 0.001],
       ['', 'g', 'kg', 0.001],
     ]),
+    // share of each material in 1 kg of tire, by tire type (made up)
+    comp: T('comp', [
+      ['RM-1001', 0.55, 0.40, 0.55],
+      ['RM-1002', 0.25, 0.40, 0.20],
+      ['RM-4001', 0.02, 0.02, 0.03],
+      ['RM-6001', 0.18, 0.18, 0.22],
+    ]),
+    mix: { STR: 40, RADIAL: 37, BIAS: 23 },
   };
 
   const api = { SAMPLE, HEADERS };

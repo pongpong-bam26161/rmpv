@@ -112,6 +112,15 @@
         ['date', false, ['stockdate', 'date', 'snapshotdate']],
       ],
     },
+    comp: {
+      label: 'Tire composition',
+      fields: [
+        ['material', true, ['materialcode', 'material', 'matcode', 'itemcode', 'code']],
+        ['str', true, ['strpct', 'str', 'strpercent']],
+        ['radial', true, ['radialpct', 'radial', 'radialpercent']],
+        ['bias', true, ['biaspct', 'bias', 'biaspercent']],
+      ],
+    },
     uom: {
       label: 'UoM conversion',
       fields: [
@@ -433,19 +442,149 @@
     totals.projected = totals.plannedStd + totals.ppv;
     totals.ppvPct = totals.plannedStd > 0 ? totals.ppv / totals.plannedStd : 0;
 
+    const rowsBy = Object.fromEntries(rows.map(r => [r.material, r]));
+    const tire = tireAnalysis(input.comp, input.mix, stdBy, rowsBy, alert);
+
     const order = { error: 0, warn: 1, info: 2 };
     alerts.sort((a, b) => order[a.level] - order[b.level] || a.material.localeCompare(b.material));
 
     return {
-      month, fx, threshold, rows, totals, alerts, overbuy, carryOut, excluded,
+      month, fx, threshold, rows, totals, alerts, overbuy, carryOut, excluded, tire,
       suppliers: Object.values(supplierPPV).sort((a, b) => b.ppv - a.ppv),
     };
+  }
+
+  // ---------- tire cost per kg (2 steps: composition % x price per tire type, then volume mix) ----------
+  const TIRE_TYPES = [['STR', 'str'], ['RADIAL', 'radial'], ['BIAS', 'bias']];
+  function fraction(values) { // accepts 0.26, 26 or '26%'
+    const nums = values.map(v => { const t = String(v ?? '').trim(); if (t === '') return 0; const p = t.endsWith('%'); const n = num(t.replace('%', '')); return isFinite(n) ? (p ? n / 100 : n) : 0; });
+    const total = nums.reduce((a, b) => a + b, 0);
+    return total > 1.5 ? nums.map(n => n / 100) : nums;
+  }
+  function normMix(mix) {
+    const f = fraction(TIRE_TYPES.map(([T]) => mix ? mix[T] : ''));
+    return Object.fromEntries(TIRE_TYPES.map(([T], i) => [T, f[i]]));
+  }
+  function tireAnalysis(compRows, mixIn, stdBy, rowsBy, alert) {
+    if (!compRows || !compRows.length) return null;
+    const cols = {};
+    for (const [T, k] of TIRE_TYPES) cols[T] = fraction(compRows.map(r => r[k]));
+    const mix = normMix(mixIn);
+    const mixTotal = TIRE_TYPES.reduce((s, [T]) => s + mix[T], 0);
+    if (Math.abs(mixTotal - 1) > 0.005) alert('warn', 'Volume mix', 'TIRE MIX', `Volume mix adds up to ${(mixTotal * 100).toFixed(1)}%, not 100%.`);
+    const types = Object.fromEntries(TIRE_TYPES.map(([T]) => [T, { type: T, mix: mix[T], weight: 0, std: 0, act: 0, missing: 0 }]));
+    const materials = [];
+    compRows.forEach((r, i) => {
+      const m = key(r.material);
+      if (!m) return;
+      const w = Object.fromEntries(TIRE_TYPES.map(([T]) => [T, cols[T][i]]));
+      const share = TIRE_TYPES.reduce((s, [T]) => s + mix[T] * w[T], 0);
+      if (share <= 0) return;
+      const sd = stdBy[m];
+      const std = sd && isFinite(sd.price) ? sd.price : NaN;
+      const row = rowsBy[m];
+      const hasPO = !!(row && isFinite(row.avgPO));
+      const act = hasPO ? row.avgPO : std;
+      for (const [T] of TIRE_TYPES) {
+        const t = types[T];
+        t.weight += w[T];
+        if (!isFinite(std)) { if (w[T] > 0) t.missing++; continue; }
+        t.std += w[T] * std; t.act += w[T] * act;
+      }
+      if (!isFinite(std)) alert('warn', 'No std cost for composition', m, `In the tire composition (${(share * 100).toFixed(2)}% of weighted weight) but has no standard cost. Left out of cost per kg.`);
+      else if (sd.uom && sd.uom !== 'kg') alert('info', 'Std cost not per kg', m, `Standard cost is per ${sd.uom}; cost per kg of tire assumes per kg.`);
+      materials.push({ material: m, w, share, std, act, hasPO, diff: act - std, impact: isFinite(std) ? share * (act - std) : NaN,
+        impactBy: Object.fromEntries(TIRE_TYPES.map(([T]) => [T, isFinite(std) ? w[T] * (act - std) : NaN])) });
+    });
+    const list = TIRE_TYPES.map(([T]) => { const t = types[T]; t.diff = t.act - t.std; t.pct = t.std > 0 ? t.diff / t.std : 0; return t; });
+    const weighted = { type: 'Weighted', mix: mixTotal, weight: 0, std: 0, act: 0 };
+    for (const t of list) { weighted.std += t.mix * t.std; weighted.act += t.mix * t.act; weighted.weight += t.mix * t.weight; }
+    weighted.diff = weighted.act - weighted.std; weighted.pct = weighted.std > 0 ? weighted.diff / weighted.std : 0;
+    const covered = materials.filter(x => x.hasPO).reduce((s, x) => s + x.share, 0);
+    materials.sort((a, b) => b.share - a.share);
+    return { mix, types: list, weighted, materials, coveredShare: weighted.weight > 0 ? covered / weighted.weight : 0 };
+  }
+
+  // ---------- VTR cost workbook ('Price Input' + 'Composition' + 'Cost Monitor' sheets) ----------
+  // sheets: { sheetName: array of row arrays }
+  const MON = { jan: 1, feb: 2, mar: 3, apr: 4, may: 5, jun: 6, jul: 7, aug: 8, sep: 9, oct: 10, nov: 11, dec: 12 };
+  function headerMonth(v) {
+    if (v instanceof Date || typeof v === 'number') { const d = parseDate(v); return d ? d.slice(0, 7) : null; }
+    const m = String(v ?? '').trim().match(/^([A-Za-z]{3})[A-Za-z]*[-\s'/]*(\d{2}|\d{4})$/);
+    if (!m || !MON[m[1].toLowerCase()]) return null;
+    const y = m[2].length === 2 ? 2000 + Number(m[2]) : Number(m[2]);
+    return `${y}-${pad(MON[m[1].toLowerCase()])}`;
+  }
+  function findSheet(sheets, re) { const n = Object.keys(sheets).find(k => re.test(k.toLowerCase().replace(/[^a-z]/g, ''))); return n ? sheets[n] : null; }
+  function isVTRWorkbook(sheets) { return !!(findSheet(sheets, /^priceinput/) && findSheet(sheets, /^composition/)); }
+  function parseVTR(sheets) {
+    const price = findSheet(sheets, /^priceinput/), compS = findSheet(sheets, /^composition/), mon = findSheet(sheets, /costmonitor/);
+    const hi = price.findIndex(r => /^material$/i.test(String(r[0] ?? '').trim()));
+    if (hi < 0) throw new Error('Price Input: header row with "Material" not found');
+    const months = [];
+    price[hi].forEach((v, c) => { const m = headerMonth(v); if (c > 0 && m) months.push({ col: c, month: m, label: String(v) }); });
+    const prices = {}; const order = []; const keySet = new Set(); let section = '';
+    for (let r = hi + 1; r < price.length; r++) {
+      const name = String(price[r][0] ?? '').trim();
+      if (!name) continue;
+      const nums = months.map(mm => price[r][mm.col]).filter(v => v !== '' && v !== null && v !== undefined);
+      if (!nums.length) { if (/key/i.test(name)) section = 'key'; else if (/minor/i.test(name)) section = 'minor'; continue; }
+      const m = key(name);
+      prices[m] = {}; order.push(m); if (section === 'key') keySet.add(m);
+      for (const mm of months) { const v = num(price[r][mm.col]); if (isFinite(v)) prices[m][mm.month] = v; }
+    }
+    for (const mm of months) mm.filled = order.filter(m => prices[m][mm.month] !== undefined).length;
+    const keyFull = months.filter(mm => [...keySet].every(m => prices[m][mm.month] !== undefined));
+    const defaultMonth = (keyFull.length ? keyFull[keyFull.length - 1] : months.slice().sort((a, b) => b.filled - a.filled)[0] || {}).month || null;
+    // composition
+    const ci = compS.findIndex(r => /^material$/i.test(String(r[0] ?? '').trim()));
+    if (ci < 0) throw new Error('Composition: header row with "Material" not found');
+    const hdr = compS[ci].map(h => norm(h));
+    const colOf = t => hdr.findIndex(h => h.startsWith(t));
+    const cS = colOf('str'), cR = colOf('radial'), cB = colOf('bias');
+    if (cS < 0 || cR < 0 || cB < 0) throw new Error('Composition: STR / RADIAL / BIAS columns not found');
+    const comp = [];
+    for (let r = ci + 1; r < compS.length; r++) {
+      const name = String(compS[r][0] ?? '').trim();
+      if (!name || /total/i.test(name)) continue;
+      const vals = [compS[r][cS], compS[r][cR], compS[r][cB]];
+      if (vals.every(v => v === '' || v === null || v === undefined)) continue;
+      comp.push({ material: name, str: vals[0] === '' ? 0 : vals[0], radial: vals[1] === '' ? 0 : vals[1], bias: vals[2] === '' ? 0 : vals[2] });
+    }
+    // volume mix from Cost Monitor
+    let mix = null;
+    if (mon) {
+      const found = {};
+      for (const r of mon) for (let c = 0; c < r.length - 1; c++) {
+        const t = String(r[c] ?? '').trim().toUpperCase();
+        if (['STR', 'RADIAL', 'BIAS'].includes(t) && found[t] === undefined) { const v = num(r[c + 1]); if (isFinite(v) && v > 0 && v <= 100) found[t] = v; }
+      }
+      if (found.STR !== undefined && found.RADIAL !== undefined && found.BIAS !== undefined) mix = found;
+    }
+    const names = {}; // original spelling
+    for (let r = hi + 1; r < price.length; r++) { const n = String(price[r][0] ?? '').trim(); if (n) names[key(n)] = n; }
+    return { months, prices, order, names, keyMaterials: [...keySet], defaultMonth, comp, mix };
+  }
+  // Standard cost rows for one month column, plus prices that look out of line with the material's other months.
+  function vtrStd(vtr, month) {
+    const rows = [], suspicious = [];
+    for (const m of vtr.order) {
+      const v = vtr.prices[m][month];
+      if (v === undefined) continue;
+      rows.push({ material: vtr.names[m] || m, price: v, per: 1, uom: 'kg', currency: 'THB', eff: month + '-01' });
+      const others = Object.entries(vtr.prices[m]).filter(([k]) => k !== month).map(([, x]) => x).sort((a, b) => a - b);
+      if (others.length) {
+        const med = others[Math.floor(others.length / 2)];
+        if (med > 0 && (v < med * 0.2 || v > med * 5)) suspicious.push({ material: vtr.names[m] || m, value: v, typical: med });
+      }
+    }
+    return { rows, suspicious };
   }
 
   function fmtQ(n) { return Number(n).toLocaleString('en-US', { maximumFractionDigits: 3 }); }
   function fmtP(n) { return Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 4 }); }
 
-  const api = { compute, mapRows, parseDate, addDays, addMonths, monthRange, prevMonth, SCHEMAS, num };
+  const api = { compute, mapRows, parseDate, addDays, addMonths, monthRange, prevMonth, SCHEMAS, num, isVTRWorkbook, parseVTR, vtrStd, normMix, headerMonth };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.RMPV = api;
 })(typeof window !== 'undefined' ? window : globalThis);
